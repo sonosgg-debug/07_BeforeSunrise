@@ -5,7 +5,7 @@ import json
 import time
 import zipfile
 import io
-from datetime import datetime, date, timedelta
+from datetime import datetime, date, timedelta, timezone
 from dotenv import load_dotenv
 import requests
 import pytz
@@ -137,120 +137,190 @@ def get_recent_kospi200_futures_code():
     return f"A01{target_y}{target_m:02d}"
 
 
-def get_kospi200_night_futures_kis():
-    """Fetch KOSPI200 night / front-month futures quote and history from KIS API."""
-    token = get_kis_access_token()
-    if not token:
-        return None
-
-    _load_kis_credentials()
-    app_key = os.getenv('KIS_APP_KEY')
-    app_secret = os.getenv('KIS_APP_SECRET')
-    code = get_recent_kospi200_futures_code()
-    print(f"[KIS] Fetching KOSPI200 Futures ({code})...")
-
-    headers = {
-        'content-type': 'application/json',
-        'authorization': f'Bearer {token}',
-        'appkey': app_key,
-        'appsecret': app_secret,
-        'tr_id': 'FHMIF10000000'
-    }
-    params = {
-        'FID_COND_MRKT_DIV_CODE': 'F',
-        'FID_INPUT_ISCD': code
-    }
-
+def fetch_prekospi_night_session():
+    """Fetch live or latest KRX KOSPI200 Night Futures session data from PreKOSPI."""
     try:
-        r = requests.get('https://openapi.koreainvestment.com:9443/uapi/domestic-futureoption/v1/quotations/inquire-price',
-                         headers=headers, params=params, timeout=10)
-        data = r.json()
-        out1 = data.get('output1', {})
-        if not out1:
-            print(f"[KIS] No output1 in price response: {data}")
+        url = "https://www.prekospi.com"
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+        }
+        resp = requests.get(url, headers=headers, timeout=7)
+        if resp.status_code != 200:
+            return None
+        text = resp.text
+
+        start = text.find(r'\"futures\":')
+        if start == -1:
             return None
 
-        close_p = float(out1['futs_prpr'])
-        open_p = float(out1.get('futs_oprc', close_p))
-        high_p = float(out1.get('futs_hgpr', max(open_p, close_p)))
-        low_p = float(out1.get('futs_lwpr', min(open_p, close_p)))
+        sub = text[start + len(r'\"futures\":'):]
+        sub_unescaped = sub.replace(r'\"', '"').replace(r'\\', '\\')
 
-        sign = out1.get('prdy_vrss_sign', '3')
-        vrss = float(out1.get('futs_prdy_vrss', 0.0))
-        if sign in ('4', '5'):
-            vrss = -abs(vrss)
-        ctrt = float(out1.get('futs_prdy_ctrt', 0.0))
-        if sign in ('4', '5'):
-            ctrt = -abs(ctrt)
+        dec = json.JSONDecoder()
+        obj, _ = dec.raw_decode(sub_unescaped)
 
-        candle = (open_p, high_p, low_p, close_p)
+        price = float(obj.get("price", 0))
+        if price <= 0:
+            return None
 
-        # 60-day historical chart prices via FHKIF03020100
-        history_60 = []
-        history_file = os.path.join(OUTPUT_DIR, "kospif_ngt_history.json")
+        open_p = float(obj.get("open", price))
+        high_p = float(obj.get("high", price))
+        low_p = float(obj.get("low", price))
+
+        sess = obj.get("session", {})
+        # dayClose is yesterday's daytime regular market close (the baseline for KRX 대비)
+        day_close = float(sess.get("dayClose", 0)) or float(obj.get("prevClose", price))
+
+        if day_close > 0:
+            change_amt = round(price - day_close, 2)
+            change_pct = round((change_amt / day_close) * 100, 2)
+        else:
+            change_amt = round(price - open_p, 2)
+            change_pct = round((change_amt / open_p) * 100, 2) if open_p else 0.0
+
+        kst = timezone(timedelta(hours=9))
+        if sess.get("end"):
+            trade_date = datetime.fromtimestamp(sess["end"], kst).strftime("%Y-%m-%d")
+        else:
+            now_kst = datetime.now(kst)
+            if now_kst.hour < 18:
+                trade_date = now_kst.strftime("%Y-%m-%d")
+            else:
+                trade_date = (now_kst + timedelta(days=1)).strftime("%Y-%m-%d")
+
+        return {
+            "price": price,
+            "open": open_p,
+            "high": high_p,
+            "low": low_p,
+            "close": price,
+            "day_close": day_close,
+            "change_amt": change_amt,
+            "change_percent": change_pct,
+            "trade_date": trade_date,
+            "source": "KRX_NIGHT"
+        }
+    except Exception as e:
+        print(f"[KOSPI200_NIGHT] PreKOSPI fetch error: {e}")
+        return None
+
+
+def get_kospi200_night_futures():
+    """
+    Fetch KOSPI200 Night Futures data with OHLC candle integrity and historical sparkline.
+    Primary: Live/closing KRX Night Session feed via PreKOSPI (official KRX night market data).
+    Secondary: Local confirmed ground-truth history from kospif_ngt_history.json.
+    Tertiary: KIS Developers API quote (inquire-price).
+    """
+    history_file = os.path.join(OUTPUT_DIR, "kospif_ngt_history.json")
+    cached_hist = []
+    if os.path.exists(history_file):
         try:
-            now = datetime.now()
-            start_d = (now - timedelta(days=120)).strftime('%Y%m%d')
-            end_d = now.strftime('%Y%m%d')
-            headers_chart = {
+            with open(history_file, "r", encoding="utf-8") as f:
+                cached_hist = json.load(f)
+        except Exception as e:
+            print(f"[KOSPI200_NIGHT] Failed to read {history_file}: {e}")
+
+    # Primary: PreKOSPI KRX Night Feed
+    live_data = fetch_prekospi_night_session()
+    if live_data:
+        price = live_data["price"]
+        change_amt = live_data["change_amt"]
+        change_pct = live_data["change_percent"]
+        candle = (live_data["open"], live_data["high"], live_data["low"], price)
+        t_date = live_data["trade_date"]
+
+        # Update local history file
+        try:
+            f_dates = {x["date"]: x for x in cached_hist if "date" in x and "price" in x}
+            f_dates[t_date] = {"date": t_date, "price": price}
+            clean_history = sorted(f_dates.values(), key=lambda x: x["date"])
+            clean_history = clean_history[-200:]
+            with open(history_file, "w", encoding="utf-8") as f:
+                json.dump(clean_history, f, indent=4, ensure_ascii=False)
+            history_60 = [float(item["price"]) for item in clean_history[-60:]]
+        except Exception as e:
+            print(f"[KOSPI200_NIGHT] Failed to update history file: {e}")
+            history_60 = [float(x["price"]) for x in cached_hist[-60:]] if cached_hist else [price]
+
+        print(f"[KOSPI200_NIGHT] Fetched KRX Night Futures: {price} ({change_amt:+.2f}, {change_pct:+.2f}%) [Date: {t_date}]")
+        return {
+            "price": price,
+            "change_amt": change_amt,
+            "change": change_pct,
+            "candle": candle,
+            "history": history_60
+        }
+
+    # Secondary Fallback: Local Ground Truth History
+    if cached_hist and len(cached_hist) >= 2:
+        print("[KOSPI200_NIGHT] PreKOSPI unavailable, using confirmed ground-truth history from local cache.")
+        price = float(cached_hist[-1]["price"])
+        prev_p = float(cached_hist[-2]["price"])
+        change_amt = round(price - prev_p, 2)
+        change_pct = round((change_amt / prev_p) * 100, 2)
+        candle = (price, price, price, price)
+        history_60 = [float(x["price"]) for x in cached_hist[-60:]]
+        return {
+            "price": price,
+            "change_amt": change_amt,
+            "change": change_pct,
+            "candle": candle,
+            "history": history_60
+        }
+
+    # Tertiary Fallback: KIS API
+    print("[KOSPI200_NIGHT] Attempting tertiary fallback to KIS API...")
+    try:
+        token = get_kis_access_token()
+        if token:
+            _load_kis_credentials()
+            app_key = os.getenv('KIS_APP_KEY')
+            app_secret = os.getenv('KIS_APP_SECRET')
+            code = get_recent_kospi200_futures_code()
+            headers = {
                 'content-type': 'application/json',
                 'authorization': f'Bearer {token}',
                 'appkey': app_key,
                 'appsecret': app_secret,
-                'tr_id': 'FHKIF03020100'
+                'tr_id': 'FHMIF10000000'
             }
-            params_chart = {
+            params = {
                 'FID_COND_MRKT_DIV_CODE': 'F',
-                'FID_INPUT_ISCD': code,
-                'FID_INPUT_DATE_1': start_d,
-                'FID_INPUT_DATE_2': end_d,
-                'FID_PERIOD_DIV_CODE': 'D'
+                'FID_INPUT_ISCD': code
             }
-            r_c = requests.get('https://openapi.koreainvestment.com:9443/uapi/domestic-futureoption/v1/quotations/inquire-daily-fuopchartprice',
-                               headers=headers_chart, params=params_chart, timeout=10)
-            out2 = r_c.json().get('output2', [])
-            if out2:
-                # out2 is newest first, reverse to get chronological order
-                clean_history = []
-                for row in reversed(out2):
-                    if 'futs_prpr' in row and 'stck_bsop_date' in row:
-                        d_raw = row['stck_bsop_date']
-                        d_fmt = f"{d_raw[:4]}-{d_raw[4:6]}-{d_raw[6:]}"
-                        clean_history.append({'date': d_fmt, 'price': float(row['futs_prpr'])})
-                
-                # Keep up to 60 trading days
-                clean_history = clean_history[-60:]
-                history_60 = [item['price'] for item in clean_history]
-
-                # Sync clean history to local file (overwrites any stale/gapped data)
-                try:
-                    with open(history_file, "w", encoding="utf-8") as f:
-                        json.dump(clean_history, f, indent=4, ensure_ascii=False)
-                except Exception as e:
-                    print(f"[KIS] Failed to sync clean history file: {e}")
-        except Exception as e:
-            print(f"[KIS] Failed to fetch chart history from API: {e}")
-
-        # Fallback to local history file ONLY if API failed and local data is clean
-        if not history_60 and os.path.exists(history_file):
-            try:
-                with open(history_file, "r", encoding="utf-8") as f:
-                    cached_hist = json.load(f)
-                if cached_hist and len(cached_hist) >= 2:
-                    history_60 = [float(item['price']) for item in cached_hist][-60:]
-            except Exception as e:
-                print(f"[KIS] Failed to read fallback history: {e}")
-
-        return {
-            "price": close_p,
-            "change_amt": vrss,
-            "change": ctrt,
-            "candle": candle,
-            "history": history_60
-        }
+            r = requests.get('https://openapi.koreainvestment.com:9443/uapi/domestic-futureoption/v1/quotations/inquire-price',
+                             headers=headers, params=params, timeout=10)
+            data = r.json()
+            out1 = data.get('output1', {})
+            if out1 and 'futs_prpr' in out1:
+                close_p = float(out1['futs_prpr'])
+                open_p = float(out1.get('futs_oprc', close_p))
+                high_p = float(out1.get('futs_hgpr', max(open_p, close_p)))
+                low_p = float(out1.get('futs_lwpr', min(open_p, close_p)))
+                sign = out1.get('prdy_vrss_sign', '3')
+                vrss = float(out1.get('futs_prdy_vrss', 0.0))
+                if sign in ('4', '5'):
+                    vrss = -abs(vrss)
+                ctrt = float(out1.get('futs_prdy_ctrt', 0.0))
+                if sign in ('4', '5'):
+                    ctrt = -abs(ctrt)
+                candle = (open_p, high_p, low_p, close_p)
+                history_60 = [float(x["price"]) for x in cached_hist[-60:]] if cached_hist else [close_p]
+                return {
+                    "price": close_p,
+                    "change_amt": vrss,
+                    "change": ctrt,
+                    "candle": candle,
+                    "history": history_60
+                }
     except Exception as e:
-        print(f"[KIS] Failed to fetch KOSPI 200 Futures via KIS API: {e}")
-        return None
+        print(f"[KOSPI200_NIGHT] Tertiary KIS fetch error: {e}")
+
+    return None
+
+
+get_kospi200_night_futures_kis = get_kospi200_night_futures
 
 
 # ==============================================================================
@@ -883,8 +953,11 @@ def main():
     render_indicators_image(data, candle_data, histories, update_time_str, date_str, img_filename)
 
     # Send Telegram notification (Single clean photo)
-    caption = f"[{date_str}] 미국 시장 주요 지표"
-    send_telegram_photo(img_filename, caption=caption)
+    if '--no-telegram' in sys.argv:
+        print(f"[Notice] --no-telegram 옵션이 감지되어 텔레그램 발송을 건너뜁니다. (이미지 저장 완료: {img_filename})")
+    else:
+        caption = f"[{date_str}] 미국 시장 주요 지표"
+        send_telegram_photo(img_filename, caption=caption)
 
 
 if __name__ == '__main__':
