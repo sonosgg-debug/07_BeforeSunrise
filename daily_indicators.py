@@ -453,6 +453,61 @@ def get_fear_and_greed_index():
         return None, None, None, []
 
 
+def get_hyperliquid_data(coin):
+    """
+    Fetch market data from Hyperliquid Info API (UTC 00:00 daily candle standard).
+    coin: 'xyz:SKHX' (SKHYNIX-USDC) or 'xyz:SMSN' (SAMSUNG-USDC)
+    """
+    url = 'https://api.hyperliquid.xyz/info'
+    now_ms = int(time.time() * 1000)
+    start_ms = now_ms - (86400 * 1000 * 65)  # 65 days ago
+
+    payload = {
+        'type': 'candleSnapshot',
+        'req': {
+            'coin': coin,
+            'interval': '1d',
+            'startTime': start_ms,
+            'endTime': now_ms
+        }
+    }
+
+    try:
+        r = requests.post(url, json=payload, timeout=10)
+        r.raise_for_status()
+        candles = r.json()
+        if not candles or len(candles) < 2:
+            print(f"[Hyperliquid] Insufficient candles for {coin}")
+            return None
+
+        # Latest candle (today's active candle from UTC 00:00 to now)
+        today_candle = candles[-1]
+        prev_candle = candles[-2]
+
+        current_price = float(today_candle['c'])
+        open_p = float(today_candle['o'])
+        high_p = float(today_candle['h'])
+        low_p = float(today_candle['l'])
+
+        prev_close = float(prev_candle['c'])
+        change_amt = current_price - prev_close
+        change_pct = (change_amt / prev_close) * 100 if prev_close else 0.0
+
+        candle_tuple = (open_p, high_p, low_p, current_price)
+        history_60 = [float(c['c']) for c in candles[-60:]]
+
+        return {
+            "price": round(current_price, 2),
+            "change_amt": round(change_amt, 2),
+            "change": round(change_pct, 2),
+            "candle": candle_tuple,
+            "history": history_60
+        }
+    except Exception as e:
+        print(f"[Hyperliquid] Failed to fetch data for {coin}: {e}")
+        return None
+
+
 # ==============================================================================
 # 3. Direct PNG Table Image Renderer (No Excel Required)
 # ==============================================================================
@@ -721,6 +776,30 @@ def send_telegram_photo(image_path, caption=None):
 # 5. Main Execution Flow
 # ==============================================================================
 
+TICKERS = {
+    '01. 미국 S&P 500 지수': '^GSPC',
+    '02. 미국 나스닥 지수': '^IXIC',
+    '03. 미국 국채 10년물 금리(TNX)': '^TNX',
+    '04. 미국 달러 지수(USD Index)': 'DX-Y.NYB',
+    '05. USD/KRW 환율': 'KRW=X',
+    '06. CBOE VIX': '^VIX',
+    '07. CNN Fear & Greed Index': 'FEAR_GREED',
+    '08. Crude Oil WTI (NYMEX, CL=F)': 'CL=F',
+    '09. 금 (COMEX, GC=F)': 'GC=F',
+    '10. 비트코인(BTC-USD)': 'BTC-USD',
+    '11. 필라델피아 반도체 지수(SOX)': '^SOX',
+    '12. 엔비디아 (NVDA)': 'NVDA',
+    '13. 마이크론 (MU)': 'MU',
+    '14. 샌디스크 (SNDK)': 'SNDK',
+    '15. 앤트로픽 (ANT)': 'ANT',
+    '16. EWY (MSCI South Korea ETF)': 'EWY',
+    '17. SKHY (SK하이닉스 ADR)': 'SKHY',
+    '18. SKHYNIX-USDC (xyz:SKHX)': 'HL:xyz:SKHX',
+    '19. SAMSUNG-USDC (xyz:SMSN)': 'HL:xyz:SMSN',
+    '20. KOSPI200 야간 선물 지수': 'KOSPI200_NIGHT'
+}
+
+
 def main():
     # 0. 미국 시장(NYSE/NASDAQ) 개장 여부 검증 (토/일 주말, 추수감사절 등 공휴일 자동 스킵)
     force_run = ('--force' in sys.argv)
@@ -732,28 +811,7 @@ def main():
     else:
         print("[Notice] --force 옵션이 감지되어 휴장 여부와 관계없이 강제 실행합니다.")
 
-    tickers = {
-        '01. 미국 S&P 500 지수': '^GSPC',
-        '02. 미국 나스닥 지수': '^IXIC',
-        '03. 미국 국채 10년물 금리(TNX)': '^TNX',
-        '04. 미국 달러 지수(USD Index)': 'DX-Y.NYB',
-        '05. USD/KRW 환율': 'KRW=X',
-        '06. CBOE VIX': '^VIX',
-        '07. CNN Fear & Greed Index': 'FEAR_GREED',
-        '08. Crude Oil WTI (NYMEX, CL=F)': 'CL=F',
-        '09. 금 (COMEX, GC=F)': 'GC=F',
-        '10. 비트코인(BTC-USD)': 'BTC-USD',
-        '11. 필라델피아 반도체 지수(SOX)': '^SOX',
-        '12. 엔비디아 (NVDA)': 'NVDA',
-        '13. 마이크론 (MU)': 'MU',
-        '14. 샌디스크 (SNDK)': 'SNDK',
-        '15. 앤트로픽 (ANT)': 'ANT',
-        '16. 오라클 (ORCL)': 'ORCL',
-        '17. 코어위브 (CRWV)': 'CRWV',
-        '18. SKHY (SK하이닉스 ADR)': 'SKHY',
-        '19. EWY (MSCI South Korea ETF)': 'EWY',
-        '20. KOSPI200 야간 선물 지수': 'KOSPI200_NIGHT'
-    }
+    tickers = TICKERS
 
     data = []
     histories = {}
@@ -780,6 +838,17 @@ def main():
                 data.append({'주요 지표': name, '현재가': round(price, 2), '일봉': '', '등락': round(change_amt, 2), '등락률(%)': round(change, 2)})
                 if history:
                     histories[name] = history
+            else:
+                data.append({'주요 지표': name, '현재가': 'N/A', '일봉': '', '등락': 'N/A', '등락률(%)': 'N/A'})
+
+        elif ticker.startswith('HL:'):
+            coin = ticker.split('HL:')[1]
+            print(f"Fetching {name} via Hyperliquid API ({coin})...")
+            hl_res = get_hyperliquid_data(coin)
+            if hl_res is not None:
+                data.append({'주요 지표': name, '현재가': hl_res['price'], '일봉': '', '등락': hl_res['change_amt'], '등락률(%)': hl_res['change']})
+                candle_data[name] = hl_res['candle']
+                histories[name] = hl_res['history']
             else:
                 data.append({'주요 지표': name, '현재가': 'N/A', '일봉': '', '등락': 'N/A', '등락률(%)': 'N/A'})
 
