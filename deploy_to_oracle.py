@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-BeforeSunrise Deploy & Sync to Oracle 2nd Server (168.110.34.155)
-Packages BeforeSunrise files (including .env), deploys to Oracle Server,
-sets up Python venv, and configures Crontab.
+BeforeSunrise Deploy & Sync to Oracle Cloud App Server (168.110.38.90, Port 8507)
+Packages BeforeSunrise files (including .env), deploys to /home/ubuntu/apps/07_BeforeSunrise,
+ensures dependencies in shared venv_apps, and configures Crontab.
 """
 
 import os
@@ -15,12 +15,12 @@ from pathlib import Path
 CURRENT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = CURRENT_DIR.parent
 KEY_FILE = ROOT_DIR / "00 API Key" / "ssh-key-2026-10-24.key"
-HOST_IP = "168.110.34.155"  # Oracle 2nd Server
+HOST_IP = "168.110.38.90"  # Oracle Cloud App Integration Server (investingapps, Port 8507)
 USER = "ubuntu"
-REMOTE_DIR = "/home/ubuntu/BeforeSunrise"
+REMOTE_DIR = "/home/ubuntu/apps/07_BeforeSunrise"
 
 EXCLUDE_NAMES = {
-    ".git", "__pycache__", "execution.log", "hyperliquid_execution.log", "*.log",
+    ".git", "__pycache__", "execution.log", "hyperliquid_execution.log", "app.log", "*.log",
     "venv", ".venv", "env", ".vscode", "candle_images",
     "page_source.html", "api_response.json", "update_script.py"
 }
@@ -59,7 +59,7 @@ def run_scp(local_file, remote_dest):
 
 def main():
     print("=" * 65)
-    print(f"  BeforeSunrise Deployment to Oracle 2nd Server ({HOST_IP})")
+    print(f"  BeforeSunrise Deployment to Oracle App Server ({HOST_IP}:8507)")
     print("=" * 65)
 
     if not KEY_FILE.exists():
@@ -81,7 +81,7 @@ def main():
         print(f"      패키지 크기: {sz_kb:.1f} KB")
 
         # 2. Upload to Oracle Server
-        print(f"\n[2/5] 오라클 제2서버({HOST_IP})로 업로드 중...")
+        print(f"\n[2/5] 오라클 통합 앱 서버({HOST_IP})로 업로드 중...")
         run_ssh(f"mkdir -p {REMOTE_DIR}")
         res = run_scp(tmp_tar, f"/home/ubuntu/tmp_beforesunrise.tar.gz")
         if res.returncode != 0:
@@ -103,19 +103,20 @@ def main():
             return False
         print("      압축 해제 및 권한 설정 완료.")
 
-        # 4. Setup venv and requirements on Remote Server
-        print("\n[4/5] 원격 서버 Python 가상환경 및 라이브러리 설정 중...")
+        # 4. Verify shared venv_apps or setup local venv on Remote Server
+        print("\n[4/5] 원격 서버 Python 가상환경 확인 중...")
         setup_cmd = (
-            f"cd {REMOTE_DIR} && "
-            f"python3 -m venv venv && "
-            f"./venv/bin/pip install --upgrade pip && "
-            f"./venv/bin/pip install -r requirements.txt"
+            f"if [ -f /home/ubuntu/venv_apps/bin/pip ]; then "
+            f"  /home/ubuntu/venv_apps/bin/pip install -q -r {REMOTE_DIR}/requirements.txt; "
+            f"else "
+            f"  cd {REMOTE_DIR} && python3 -m venv venv && ./venv/bin/pip install -q -r requirements.txt; "
+            f"fi"
         )
         res_setup = run_ssh(setup_cmd)
         if res_setup.returncode != 0:
             print(f"[WARN] 가상환경 설정 출력: {res_setup.stderr}")
         else:
-            print("      가상환경 및 패키지 설치 완료.")
+            print("      공용 가상환경(venv_apps) 패키지 확인 완료.")
 
         # 5. Configure Crontab
         #   - BeforeSunrise: 화~토 06:05 (서머타임 05:05) KST
@@ -150,7 +151,7 @@ def main():
             print(f"[FAIL] Crontab 등록 오류: {res_cron_write.stderr}")
 
         print("\n" + "=" * 65)
-        print("  오라클 제2서버 동기화 및 설정이 성공적으로 완료되었습니다!")
+        print("  오라클 통합 앱 서버(168.110.38.90:8507) 동기화가 완료되었습니다!")
         print("=" * 65)
         return True
 
