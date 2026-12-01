@@ -4,7 +4,7 @@ Hyperliquid Semiconductor Pre-Market Report Generator (Hyperliquid_YYYY-MM-DD.pn
 - Runs Mon~Fri 07:05 KST (Before KRX 09:00 open)
 - Auto-switches between:
     * Weekday Edition (Tue~Fri): 전일 15:30 -> 오늘 07:00
-    * Weekend Edition (Mon / post-holiday >=3d gap): 금 15:30 (a) -> 토 06:00 (b) -> 월 07:00 (c)
+    * Weekend Edition (Mon / post-holiday >=3d gap): 금 15:30 -> 토 06:00 -> 월 07:00
 - Data sources:
     * Hyperliquid Info API (xyz:SMSN, xyz:SKHX)
     * yfinance KRW=X (USD/KRW FX, fallback to Naver Finance FX_USDKRW)
@@ -661,7 +661,7 @@ def main():
         wd_a = WEEKDAY_KR[prev_krx_date.weekday()]
         wd_b = WEEKDAY_KR[sat_date.weekday()]
         wd_c = WEEKDAY_KR[target_date.weekday()]
-        time_headers = [f"{wd_a} 15:30 (a)", f"{wd_b} 06:00 (b)", f"{wd_c} 07:00 (c)"]
+        time_headers = [f"{wd_a} 15:30", f"{wd_b} 06:00", f"{wd_c} 07:00"]
         change_headers = [f"등락률 ({wd_b}→{wd_c})", f"등락률 ({wd_a}→{wd_c})"]
 
     # 5. Fetch Hyperliquid prices & FX rates for all time points
