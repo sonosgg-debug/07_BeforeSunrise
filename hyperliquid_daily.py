@@ -376,8 +376,10 @@ def render_hyperliquid_image(payload: dict, output_path: str):
     font_footer = get_font(10, bold=False)
 
     # 0. Title Bar
-    mode_label = "주말판" if mode == 'weekend' else "평일판"
-    title_text = f"[{date_str}] Hyperliquid 반도체 프리마켓 ({mode_label})"
+    if mode == 'weekend':
+        title_text = f"[{date_str}] Hyperliquid 주말(금-월) 거래 가격 동향 (SMSN, SKHX)"
+    else:
+        title_text = f"[{date_str}] Hyperliquid 거래 가격 동향 (SMSN, SKHX)"
     draw_text_centered(draw, title_text, 0, total_w, 0, title_h, font_title, fill='#000000')
 
     headers = [''] + time_headers + change_headers
@@ -731,8 +733,10 @@ def main():
     if args['no_telegram']:
         print(f"[Notice] --no-telegram 옵션 감지 -> 텔레그램 발송 생략 ({img_filename})")
     else:
-        mode_kr = "주말판" if mode == 'weekend' else "평일판"
-        caption = f"[{date_str}] Hyperliquid 반도체 프리마켓 ({mode_kr})"
+        if mode == 'weekend':
+            caption = f"[{date_str}] Hyperliquid 주말(금-월) 거래 가격 동향 (SMSN, SKHX)"
+        else:
+            caption = f"[{date_str}] Hyperliquid 거래 가격 동향 (SMSN, SKHX)"
         send_telegram_photo(img_filename, caption=caption)
 
 
