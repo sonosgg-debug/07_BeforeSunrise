@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-🌅 Before Sunrise - 글로벌 20대 핵심 투자 지표 대시보드
+🌅 Morning Brief - 글로벌 20대 핵심 투자 지표 대시보드
 Streamlit Web Application (Port 8507)
 - 00 App_AI_Template 공통 디자인 및 UI/UX 표준 가이드 (01, 02, 03) 100% 준수
 - KIS(한국투자증권) 공용 토큰 연동을 통한 KOSPI200 야간선물 실시간/일별 데이터 조회
@@ -28,7 +28,7 @@ FAVICON_PATH = CURRENT_DIR / "favicon.png"
 
 # 1. Page Config (가이드 01 - 2: 파비콘 3단계 우선순위 준수)
 st.set_page_config(
-    page_title="Before Sunrise",
+    page_title="Morning Brief",
     page_icon="🌅",
     layout="wide",
     initial_sidebar_state="expanded"
@@ -207,15 +207,16 @@ STANDARD_CHART_THEME = {
 
 
 def get_available_report_dates():
-    """Scan available BeforeSunrise PNG files in DailyData."""
-    png_files = sorted(glob.glob(str(DAILY_DATA_DIR / "BeforeSunrise_*.png")), reverse=True)
-    dates = []
-    for p in png_files:
-        fname = Path(p).stem  # BeforeSunrise_YYYY-MM-DD
-        if fname.startswith("BeforeSunrise_"):
-            d_part = fname.replace("BeforeSunrise_", "")
-            dates.append((d_part, p))
-    return dates
+    """Scan available MorningBrief (and legacy BeforeSunrise) PNG files in DailyData."""
+    date_map = {}
+    # Legacy first so MorningBrief overrides if both exist for the same date
+    for prefix in ("BeforeSunrise_", "MorningBrief_"):
+        for p in glob.glob(str(DAILY_DATA_DIR / f"{prefix}*.png")):
+            fname = Path(p).stem
+            if fname.startswith(prefix):
+                d_part = fname.replace(prefix, "")
+                date_map[d_part] = p
+    return sorted(date_map.items(), key=lambda x: x[0], reverse=True)
 
 
 def load_kospi_night_history():
@@ -257,7 +258,7 @@ with st.sidebar:
         """
         <div style='padding: 2px 0 12px 0;'>
             <div style='font-size: 1.25rem; font-weight: 700; color: #f8fafc; letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px;'>
-                <span>🌅</span> Before Sunrise
+                <span>🌅</span> Morning Brief
             </div>
             <div style='font-size: 0.82rem; color: #94a3b8; margin-top: 4px; line-height: 1.4;'>
                 미국 정규장 마감 후 글로벌 20대 핵심 지표 브리핑
@@ -369,7 +370,7 @@ with st.sidebar:
 st.markdown(
     """
     <div style='text-align: center; padding-top: 0.5rem;'>
-        <h1 style='color: #8AB4F8; font-size: 2.0rem; font-weight: 800; margin-bottom: 6px;'>🌅 Before Sunrise</h1>
+        <h1 style='color: #8AB4F8; font-size: 2.0rem; font-weight: 800; margin-bottom: 6px;'>🌅 Morning Brief</h1>
         <p style='color: #94a3b8; font-size: 0.95rem; margin-bottom: 16px;'>매일 아침 개장 전, 미국 정규장 마감 결과 및 KOSPI200 야간 선물, 환율, 금리, 반도체 지표 브리핑</p>
         <hr style='border: 0; height: 1px; background-color: #334155; margin: 16px 0 24px 0;'>
     </div>
@@ -454,13 +455,13 @@ with tab1:
     )
 
     if selected_png and os.path.exists(selected_png):
-        st.image(selected_png, use_container_width=True, caption=f"BeforeSunrise - {selected_date}")
+        st.image(selected_png, use_container_width=True, caption=f"Morning Brief - {selected_date}")
 
         with open(selected_png, "rb") as file:
             st.download_button(
                 label="📥 원본 리포트 이미지 다운로드 (PNG)",
                 data=file,
-                file_name=f"BeforeSunrise_{selected_date}.png",
+                file_name=f"MorningBrief_{selected_date}.png",
                 mime="image/png",
                 use_container_width=True
             )
@@ -558,7 +559,7 @@ with tab3:
     # Level 2 Main Sector Title
     st.markdown(
         "<div style='font-size: 1.20rem; font-weight: 700; color: #8AB4F8; margin: 18px 0 10px 0; display: flex; align-items: center; gap: 8px;'>"
-        "<span>🌐</span> Before Sunrise 20대 핵심 지표 목록 및 모니터링 목적"
+        "<span>🌐</span> Morning Brief 20대 핵심 지표 목록 및 모니터링 목적"
         "</div>",
         unsafe_allow_html=True
     )
@@ -581,11 +582,11 @@ with tab3:
         13. **13. 마이크론 (`MU`)** - 글로벌 메모리 반도체(DRAM/NAND) 벤치마크
         14. **14. 샌디스크 (`SNDK`)** - 플래시 메모리 섹터 지표
         15. **15. 앤트로픽 (`ANT`)** - 생성형 AI 섹터 관련주
-        16. **16. 오라클 (`ORCL`)** - 엔터프라이즈 클라우드 & AI 인프라
-        17. **17. 코어위브 (`CRWV`)** - 차세대 GPU 클라우드 인프라
-        18. **18. SKHY (SK하이닉스 ADR)** - 미국 장외 거래되는 SK하이닉스 ADR 프리미엄
-        19. **19. EWY (iShares MSCI South Korea ETF)** - 미국 장중 거래되는 한국물 대표 ETF
-        20. **20. KOSPI200 야간 선물 지수 (`KIS Open API`)** - 당일 한국 코스피200 시초가 갭상승/갭하락 직접 선행 지표
+        16. **16. EWY (MSCI South Korea ETF)** - 미국 장중 거래되는 한국물 대표 ETF
+        17. **17. SKHY (SK하이닉스 ADR)** - 미국 장외 거래되는 SK하이닉스 ADR 프리미엄
+        18. **18. SKHYNIX-USDC (`xyz:SKHX`)** - Hyperliquid 24시간 SK하이닉스 무기한 선물
+        19. **19. SAMSUNG-USDC (`xyz:SMSN`)** - Hyperliquid 24시간 삼성전자 무기한 선물
+        20. **20. KOSPI200 야간 선물 지수 (KRX 야간 세션)** - 당일 한국 코스피200 시초가 갭상승/갭하락 직접 선행 지표
         """
     )
 

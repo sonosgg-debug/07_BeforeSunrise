@@ -647,7 +647,7 @@ def render_indicators_image(data_rows, candle_data, histories, update_time_str, 
 
     # 0. Title Row (No background color / White)
     draw.rectangle([(0, 0), (total_w - 1, title_h - 1)], fill='#FFFFFF')
-    title_text = f"[{date_str}] 미국 시장 주요 지표"
+    title_text = f"[{date_str}] Morning Brief"
     bbox = draw.textbbox((0, 0), title_text, font=font_title)
     tw = bbox[2] - bbox[0]
     th = bbox[3] - bbox[1]
@@ -947,7 +947,7 @@ def main():
 
     date_str = datetime.now().strftime("%Y-%m-%d")
     update_time_str = datetime.now().strftime("%Y-%m-%d-%H:%M")
-    img_filename = os.path.join(OUTPUT_DIR, f"BeforeSunrise_{date_str}.png")
+    img_filename = os.path.join(OUTPUT_DIR, f"MorningBrief_{date_str}.png")
 
     # Render table image directly without creating Excel file
     render_indicators_image(data, candle_data, histories, update_time_str, date_str, img_filename)
@@ -956,7 +956,7 @@ def main():
     if '--no-telegram' in sys.argv:
         print(f"[Notice] --no-telegram 옵션이 감지되어 텔레그램 발송을 건너뜁니다. (이미지 저장 완료: {img_filename})")
     else:
-        caption = f"[{date_str}] 미국 시장 주요 지표"
+        caption = f"[{date_str}] Morning Brief"
         send_telegram_photo(img_filename, caption=caption)
 
 

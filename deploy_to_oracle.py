@@ -171,7 +171,7 @@ def pull_data_from_remote():
     local_daily = CURRENT_DIR / "DailyData"
     local_daily.mkdir(exist_ok=True)
 
-    res = run_ssh(f"ls {REMOTE_DIR}/DailyData/BeforeSunrise_*.png {REMOTE_DIR}/DailyData/Hyperliquid_*.png 2>/dev/null || true")
+    res = run_ssh(f"ls {REMOTE_DIR}/DailyData/MorningBrief_*.png {REMOTE_DIR}/DailyData/BeforeSunrise_*.png {REMOTE_DIR}/DailyData/Hyperliquid_*.png 2>/dev/null || true")
     remote_files = [f.strip() for f in res.stdout.splitlines() if f.strip().endswith('.png')]
     if not remote_files:
         print("[Notice] 원격 서버에 동기화할 PNG 파일이 없습니다.")
