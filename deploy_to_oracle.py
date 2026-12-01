@@ -20,7 +20,7 @@ USER = "ubuntu"
 REMOTE_DIR = "/home/ubuntu/BeforeSunrise"
 
 EXCLUDE_NAMES = {
-    ".git", "__pycache__", "execution.log", "*.log",
+    ".git", "__pycache__", "execution.log", "hyperliquid_execution.log", "*.log",
     "venv", ".venv", "env", ".vscode", "candle_images",
     "page_source.html", "api_response.json", "update_script.py"
 }
@@ -94,7 +94,8 @@ def main():
         unpack_cmd = (
             f"tar -xzf /home/ubuntu/tmp_beforesunrise.tar.gz -C {REMOTE_DIR}/ && "
             f"rm -f /home/ubuntu/tmp_beforesunrise.tar.gz && "
-            f"chmod +x {REMOTE_DIR}/run_oracle.sh"
+            f"sed -i 's/\\r$//' {REMOTE_DIR}/run_oracle.sh {REMOTE_DIR}/run_hyperliquid_oracle.sh && "
+            f"chmod +x {REMOTE_DIR}/run_oracle.sh {REMOTE_DIR}/run_hyperliquid_oracle.sh"
         )
         res_unpack = run_ssh(unpack_cmd)
         if res_unpack.returncode != 0:
@@ -116,9 +117,12 @@ def main():
         else:
             print("      가상환경 및 패키지 설치 완료.")
 
-        # 5. Configure Crontab (KST 05:05 & 06:05 / Tuesday-Saturday with NY 16:xx DST guard)
-        print("\n[5/5] Crontab 스케줄러 등록 중 (미국 시장 마감 5분 후: 화~토 아침 06:05 / 서머타임 05:05)...")
-        cron_entry = f"5 5,6 * * 2-6 {REMOTE_DIR}/run_oracle.sh --cron"
+        # 5. Configure Crontab
+        #   - BeforeSunrise: 화~토 06:05 (서머타임 05:05) KST
+        #   - Hyperliquid:   월~금 07:05 KST (월=주말판, 화~금=평일판 자동 분기)
+        print("\n[5/5] Crontab 스케줄러 등록 중...")
+        cron_before_sunrise = f"5 5,6 * * 2-6 {REMOTE_DIR}/run_oracle.sh --cron"
+        cron_hyperliquid = f"5 7 * * 1-5 {REMOTE_DIR}/run_hyperliquid_oracle.sh --cron"
         
         # Read existing crontab
         res_cron_read = run_ssh("crontab -l 2>/dev/null || true")
@@ -126,19 +130,22 @@ def main():
         
         new_cron_lines = []
         for line in existing_cron.splitlines():
-            # Clean up old CRON_TZ or old morningwatch entries
+            # Clean up old CRON_TZ or old morningwatch/beforesunrise entries
             if line.startswith("CRON_TZ="):
                 continue
-            if "run_oracle.sh" in line or "MorningWatch" in line or "BeforeSunrise" in line:
+            if "run_oracle.sh" in line or "run_hyperliquid_oracle.sh" in line or "MorningWatch" in line or "BeforeSunrise" in line:
                 continue
             new_cron_lines.append(line)
 
-        new_cron_lines.append(cron_entry)
+        new_cron_lines.append(cron_before_sunrise)
+        new_cron_lines.append(cron_hyperliquid)
         crontab_content = "\n".join(new_cron_lines) + "\n"
         crontab_update_cmd = f"cat << 'EOF' | crontab -\n{crontab_content}EOF"
         res_cron_write = run_ssh(crontab_update_cmd)
         if res_cron_write.returncode == 0:
-            print(f"      Crontab 등록 완료! ({cron_entry})")
+            print(f"      Crontab 등록 완료!")
+            print(f"        - BeforeSunrise: {cron_before_sunrise}")
+            print(f"        - Hyperliquid  : {cron_hyperliquid}")
         else:
             print(f"[FAIL] Crontab 등록 오류: {res_cron_write.stderr}")
 
@@ -163,7 +170,7 @@ def pull_data_from_remote():
     local_daily = CURRENT_DIR / "DailyData"
     local_daily.mkdir(exist_ok=True)
 
-    res = run_ssh(f"ls {REMOTE_DIR}/DailyData/BeforeSunrise_*.png 2>/dev/null || true")
+    res = run_ssh(f"ls {REMOTE_DIR}/DailyData/BeforeSunrise_*.png {REMOTE_DIR}/DailyData/Hyperliquid_*.png 2>/dev/null || true")
     remote_files = [f.strip() for f in res.stdout.splitlines() if f.strip().endswith('.png')]
     if not remote_files:
         print("[Notice] 원격 서버에 동기화할 PNG 파일이 없습니다.")
