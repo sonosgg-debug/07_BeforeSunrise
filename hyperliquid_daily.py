@@ -465,9 +465,9 @@ def render_hyperliquid_image(payload: dict, output_path: str):
             y = hy2 + ri * row_h
             draw.line([(0, y), (total_w - 1, y)], fill='#000000', width=1)
 
-    # Draw Samsung (Amber #FFC000) & SK Hynix (Green #92D050)
+    # Draw Samsung (Amber #FFC000) & SK Hynix (Soft Gold #FFDC6D)
     draw_stock_block(y_sam_start, '#FFC000', payload['samsung'])
-    draw_stock_block(y_skh_start, '#92D050', payload['hynix'])
+    draw_stock_block(y_skh_start, '#FFDC6D', payload['hynix'])
 
     # Draw FX Row (Beige #DDD9C4)
     fx_data = payload['fx']
