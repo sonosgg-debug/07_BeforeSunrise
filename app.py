@@ -11,13 +11,14 @@ import sys
 import glob
 import json
 import time
+import sqlite3
 import subprocess
 from datetime import datetime
 from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from daily_indicators import get_kis_token_status
+from daily_indicators import get_kis_token_status, get_krx_db_path
 
 # Base paths
 CURRENT_DIR = Path(__file__).resolve().parent
@@ -220,7 +221,31 @@ def get_available_report_dates():
 
 
 def load_kospi_night_history():
-    """Load KOSPI200 night futures history from JSON."""
+    """Load KOSPI200 night futures finalized history from Central SQLite DB (fallback: JSON)."""
+    db_path = get_krx_db_path()
+    if db_path and db_path.exists():
+        try:
+            conn = sqlite3.connect(str(db_path), timeout=5.0)
+            cur = conn.execute(
+                "SELECT trade_date AS date, close AS price FROM kospi200_night_futures "
+                "WHERE is_final = 1 ORDER BY trade_date ASC"
+            )
+            rows = cur.fetchall()
+            if not rows:
+                cur = conn.execute(
+                    "SELECT trade_date AS date, close AS price FROM kospi200_night_futures "
+                    "ORDER BY trade_date ASC"
+                )
+                rows = cur.fetchall()
+            conn.close()
+            if rows:
+                df = pd.DataFrame(rows, columns=["date", "price"])
+                df["date"] = pd.to_datetime(df["date"])
+                df = df.sort_values("date")
+                return df
+        except Exception:
+            pass
+
     if not HISTORY_JSON.exists():
         return pd.DataFrame()
     try:
@@ -353,9 +378,10 @@ with st.sidebar:
                 ⏰ 텔레그램 자동 발송 스케줄
             </div>
             <div style="font-size: 0.78rem; color: #94a3b8; line-height: 1.5;">
-                • <b>발송 시각</b> : 화~토 아침 06:05 KST (서머타임 05:05)<br>
-                • <b>트리거</b> : 뉴욕 정규장 마감(16:00 EST) 5분 후<br>
+                • <b>발송 시각</b> : 화~토 아침 06:05 KST (연중 고정)<br>
+                • <b>트리거</b> : 미국 정규장 & KRX 야간선물(06:00) 마감 확정 후<br>
                 • <b>휴장 감지</b> : 주말 및 미국 공휴일 자동 스킵<br>
+                • <b>야간선물 DB</b> : 06:02 중앙 DB 공동 활용 (01·07 통합)<br>
                 <span style="color: #10b981;">• 서버 1 백그라운드 크론탭(crontab) 등록 가동 중</span>
             </div>
         </div>

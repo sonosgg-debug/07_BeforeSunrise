@@ -3,8 +3,10 @@ import sys
 import re
 import json
 import time
+import sqlite3
 import zipfile
 import io
+from pathlib import Path
 from datetime import datetime, date, timedelta, timezone
 from dotenv import load_dotenv
 import requests
@@ -137,6 +139,133 @@ def get_recent_kospi200_futures_code():
     return f"A01{target_y}{target_m:02d}"
 
 
+def get_krx_db_path() -> Path:
+    """오라클 서버 및 로컬 통합 SQLite 캐시 DB(krx_market_cache.db) 경로 탐색."""
+    env_db = os.getenv("KRX_CACHE_DB")
+    if env_db and os.path.exists(env_db):
+        return Path(env_db)
+    server_db = Path("/home/ubuntu/apps/data/krx_market_cache.db")
+    if server_db.exists():
+        return server_db
+    local_db = Path(BASE_DIR).parent / "00 Bookmarks" / "data" / "krx_market_cache.db"
+    if local_db.exists():
+        return local_db
+    win_db = Path(r"D:\AI Investing\00 Bookmarks\data\krx_market_cache.db")
+    if win_db.exists():
+        return win_db
+    return local_db
+
+
+def _is_krx_night_market_open(now_kst=None) -> bool:
+    """KRX 야간선물 개장 시간 여부 (평일 18:00 ~ 익일 06:02 KST)."""
+    kst = timezone(timedelta(hours=9))
+    if now_kst is None:
+        now_kst = datetime.now(kst)
+    wd = now_kst.weekday()  # 0=Mon .. 6=Sun
+    h, m = now_kst.hour, now_kst.minute
+    if wd in (0, 1, 2, 3, 4) and h >= 18:
+        return True
+    if wd in (1, 2, 3, 4, 5) and (h < 6 or (h == 6 and m < 2)):
+        return True
+    return False
+
+
+def _get_expected_closed_night_date(now_kst=None) -> str:
+    """야간선물 마감 구간에서 중앙 DB에 있어야 할 최신 확정 세션 종료일(YYYY-MM-DD, 화~토)."""
+    kst = timezone(timedelta(hours=9))
+    if now_kst is None:
+        now_kst = datetime.now(kst)
+    wd = now_kst.weekday()
+    if wd in (1, 2, 3, 4, 5):
+        return now_kst.strftime("%Y-%m-%d")
+    if wd == 6:
+        return (now_kst - timedelta(days=1)).strftime("%Y-%m-%d")
+    return (now_kst - timedelta(days=2)).strftime("%Y-%m-%d")
+
+
+def _load_night_futures_from_db():
+    """중앙 SQLite 캐시 DB에서 KOSPI200 야간선물 확정 이력 및 최신 행 로드."""
+    db_path = get_krx_db_path()
+    if not db_path.exists():
+        return [], None
+    try:
+        conn = sqlite3.connect(str(db_path), timeout=5.0)
+        conn.row_factory = sqlite3.Row
+        cur = conn.execute(
+            "SELECT trade_date, symbol, open, high, low, close, day_close, change_amt, change_pct, volume, is_final, source "
+            "FROM kospi200_night_futures ORDER BY trade_date ASC"
+        )
+        rows = [dict(r) for r in cur.fetchall()]
+        conn.close()
+        if not rows:
+            return [], None
+        final_rows = [r for r in rows if r.get("is_final") == 1]
+        base_rows = final_rows if final_rows else rows
+        hist = [{"date": r["trade_date"], "price": round(float(r["close"]), 2)} for r in base_rows][-200:]
+        latest_final = final_rows[-1] if final_rows else rows[-1]
+        return hist, latest_final
+    except Exception as e:
+        print(f"[KOSPI200_NIGHT] Central DB read warning: {e}")
+        return [], None
+
+
+def _save_night_futures_to_db(item: dict, is_final: int = 1):
+    """확정 마감된 야간선물 데이터를 중앙 DB에 저장(자가 치유)."""
+    db_path = get_krx_db_path()
+    if not db_path.exists():
+        return
+    try:
+        kst = timezone(timedelta(hours=9))
+        now_str = datetime.now(kst).strftime("%Y-%m-%d %H:%M:%S")
+        conn = sqlite3.connect(str(db_path), timeout=5.0)
+        with conn:
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS kospi200_night_futures (
+                trade_date TEXT PRIMARY KEY,
+                symbol TEXT,
+                open REAL,
+                high REAL,
+                low REAL,
+                close REAL NOT NULL,
+                day_close REAL,
+                change_amt REAL,
+                change_pct REAL,
+                volume INTEGER DEFAULT 0,
+                is_final INTEGER DEFAULT 0,
+                source TEXT DEFAULT 'PREKOSPI',
+                updated_at TEXT
+            );
+            """)
+            if is_final == 0:
+                cur = conn.execute("SELECT is_final FROM kospi200_night_futures WHERE trade_date = ?", (item["trade_date"],))
+                ex = cur.fetchone()
+                if ex and ex[0] == 1:
+                    conn.close()
+                    return
+            conn.execute("""
+            INSERT OR REPLACE INTO kospi200_night_futures
+                (trade_date, symbol, open, high, low, close, day_close, change_amt, change_pct, volume, is_final, source, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                item["trade_date"],
+                item.get("symbol", ""),
+                round(float(item.get("open", item["price"])), 2),
+                round(float(item.get("high", item["price"])), 2),
+                round(float(item.get("low", item["price"])), 2),
+                round(float(item["price"]), 2),
+                round(float(item.get("day_close", 0.0)), 2),
+                round(float(item.get("change_amt", 0.0)), 2),
+                round(float(item.get("change_percent", 0.0)), 2),
+                int(item.get("volume", 0) or 0),
+                int(is_final),
+                item.get("source", "PREKOSPI"),
+                now_str
+            ))
+        conn.close()
+    except Exception as e:
+        print(f"[KOSPI200_NIGHT] Central DB save warning: {e}")
+
+
 def fetch_prekospi_night_session():
     """Fetch live or latest KRX KOSPI200 Night Futures session data from PreKOSPI."""
     try:
@@ -166,8 +295,11 @@ def fetch_prekospi_night_session():
         open_p = float(obj.get("open", price))
         high_p = float(obj.get("high", price))
         low_p = float(obj.get("low", price))
+        volume = int(obj.get("volume", 0) or 0)
+        symbol = str(obj.get("symbol", "") or "")
 
-        sess = obj.get("session", {})
+        sess = obj.get("session", {}) or {}
+        is_open = bool(sess.get("isOpen", False))
         # dayClose is yesterday's daytime regular market close (the baseline for KRX 대비)
         day_close = float(sess.get("dayClose", 0)) or float(obj.get("prevClose", price))
 
@@ -197,6 +329,9 @@ def fetch_prekospi_night_session():
             "day_close": day_close,
             "change_amt": change_amt,
             "change_percent": change_pct,
+            "volume": volume,
+            "symbol": symbol,
+            "is_open": is_open,
             "trade_date": trade_date,
             "source": "KRX_NIGHT"
         }
@@ -208,42 +343,75 @@ def fetch_prekospi_night_session():
 def get_kospi200_night_futures():
     """
     Fetch KOSPI200 Night Futures data with OHLC candle integrity and historical sparkline.
-    Primary: Live/closing KRX Night Session feed via PreKOSPI (official KRX night market data).
-    Secondary: Local confirmed ground-truth history from kospif_ngt_history.json.
-    Tertiary: KIS Developers API quote (inquire-price).
+    1) Closed window (화~토 06:02~18:00, 주말): 중앙 SQLite DB(krx_market_cache.db)의 06:02 확정 종가를
+       외부 호출 없이 즉시 사용 (01 MarketOverview2와 100% 동일 데이터 공유).
+    2) Open window 또는 DB 미갱신 시: PreKOSPI 피드 조회 -> 확정 마감 시 중앙 DB 자동 갱신 -> KIS 폴백.
     """
+    kst = timezone(timedelta(hours=9))
+    now_kst = datetime.now(kst)
+    is_market_open = _is_krx_night_market_open(now_kst)
+
+    # 1. Load finalized history from Central SQLite DB (fallback to local JSON)
+    cached_hist, db_latest = _load_night_futures_from_db()
     history_file = os.path.join(OUTPUT_DIR, "kospif_ngt_history.json")
-    cached_hist = []
-    if os.path.exists(history_file):
+    if not cached_hist and os.path.exists(history_file):
         try:
             with open(history_file, "r", encoding="utf-8") as f:
                 cached_hist = json.load(f)
         except Exception as e:
             print(f"[KOSPI200_NIGHT] Failed to read {history_file}: {e}")
 
-    # Primary: PreKOSPI KRX Night Feed
+    # 2. Fast-path: 야간장 마감 구간(06:05 정기 발송 포함)에 중앙 DB에 최신 확정 종가가 있으면 즉시 반환
+    if not is_market_open and db_latest and db_latest.get("is_final") == 1:
+        expected_closed = _get_expected_closed_night_date(now_kst)
+        if db_latest["trade_date"] >= expected_closed:
+            price = round(float(db_latest["close"]), 2)
+            open_p = round(float(db_latest["open"] if db_latest.get("open") is not None else price), 2)
+            high_p = round(float(db_latest["high"] if db_latest.get("high") is not None else price), 2)
+            low_p = round(float(db_latest["low"] if db_latest.get("low") is not None else price), 2)
+            change_amt = round(float(db_latest.get("change_amt") or 0.0), 2)
+            change_pct = round(float(db_latest.get("change_pct") or 0.0), 2)
+            if change_amt == 0.0 and change_pct == 0.0 and len(cached_hist) >= 2:
+                prev_p = float(cached_hist[-2]["price"])
+                change_amt = round(price - prev_p, 2)
+                change_pct = round((change_amt / prev_p) * 100, 2) if prev_p else 0.0
+            history_60 = [float(x["price"]) for x in cached_hist[-60:]] if cached_hist else [price]
+            print(f"[KOSPI200_NIGHT] Served finalized close from Central DB: {price} ({change_amt:+.2f}, {change_pct:+.2f}%) [Date: {db_latest['trade_date']}]")
+            return {
+                "price": price,
+                "change_amt": change_amt,
+                "change": change_pct,
+                "candle": (open_p, high_p, low_p, price),
+                "history": history_60
+            }
+
+    # 3. Live / Backfill: PreKOSPI KRX Night Feed
     live_data = fetch_prekospi_night_session()
     if live_data:
-        price = live_data["price"]
-        change_amt = live_data["change_amt"]
-        change_pct = live_data["change_percent"]
+        price = round(float(live_data["price"]), 2)
+        change_amt = round(float(live_data["change_amt"]), 2)
+        change_pct = round(float(live_data["change_percent"]), 2)
         candle = (live_data["open"], live_data["high"], live_data["low"], price)
         t_date = live_data["trade_date"]
+        session_is_open = bool(live_data.get("is_open", is_market_open))
 
-        # Update local history file
-        try:
-            f_dates = {x["date"]: x for x in cached_hist if "date" in x and "price" in x}
-            f_dates[t_date] = {"date": t_date, "price": price}
-            clean_history = sorted(f_dates.values(), key=lambda x: x["date"])
-            clean_history = clean_history[-200:]
-            with open(history_file, "w", encoding="utf-8") as f:
-                json.dump(clean_history, f, indent=4, ensure_ascii=False)
-            history_60 = [float(item["price"]) for item in clean_history[-60:]]
-        except Exception as e:
-            print(f"[KOSPI200_NIGHT] Failed to update history file: {e}")
-            history_60 = [float(x["price"]) for x in cached_hist[-60:]] if cached_hist else [price]
+        # 확정 마감 상태일 때만 중앙 DB 및 로컬 백업 JSON에 영구 기록
+        if not session_is_open:
+            _save_night_futures_to_db(live_data, is_final=1)
 
-        print(f"[KOSPI200_NIGHT] Fetched KRX Night Futures: {price} ({change_amt:+.2f}, {change_pct:+.2f}%) [Date: {t_date}]")
+        f_dates = {x["date"]: x for x in cached_hist if "date" in x and "price" in x}
+        f_dates[t_date] = {"date": t_date, "price": price}
+        clean_history = sorted(f_dates.values(), key=lambda x: x["date"])[-200:]
+        history_60 = [float(item["price"]) for item in clean_history[-60:]]
+
+        if not session_is_open:
+            try:
+                with open(history_file, "w", encoding="utf-8") as f:
+                    json.dump(clean_history, f, indent=4, ensure_ascii=False)
+            except Exception as e:
+                print(f"[KOSPI200_NIGHT] Failed to update history file: {e}")
+
+        print(f"[KOSPI200_NIGHT] Fetched KRX Night Futures: {price} ({change_amt:+.2f}, {change_pct:+.2f}%) [Date: {t_date}, isOpen={session_is_open}]")
         return {
             "price": price,
             "change_amt": change_amt,
@@ -252,13 +420,30 @@ def get_kospi200_night_futures():
             "history": history_60
         }
 
-    # Secondary Fallback: Local Ground Truth History
+    # 4. Secondary Fallback: Central DB / Local Ground Truth History
+    if db_latest:
+        price = round(float(db_latest["close"]), 2)
+        open_p = round(float(db_latest["open"] if db_latest.get("open") is not None else price), 2)
+        high_p = round(float(db_latest["high"] if db_latest.get("high") is not None else price), 2)
+        low_p = round(float(db_latest["low"] if db_latest.get("low") is not None else price), 2)
+        change_amt = round(float(db_latest.get("change_amt") or 0.0), 2)
+        change_pct = round(float(db_latest.get("change_pct") or 0.0), 2)
+        history_60 = [float(x["price"]) for x in cached_hist[-60:]] if cached_hist else [price]
+        print("[KOSPI200_NIGHT] PreKOSPI unavailable, using confirmed close from Central DB.")
+        return {
+            "price": price,
+            "change_amt": change_amt,
+            "change": change_pct,
+            "candle": (open_p, high_p, low_p, price),
+            "history": history_60
+        }
+
     if cached_hist and len(cached_hist) >= 2:
         print("[KOSPI200_NIGHT] PreKOSPI unavailable, using confirmed ground-truth history from local cache.")
         price = float(cached_hist[-1]["price"])
         prev_p = float(cached_hist[-2]["price"])
         change_amt = round(price - prev_p, 2)
-        change_pct = round((change_amt / prev_p) * 100, 2)
+        change_pct = round((change_amt / prev_p) * 100, 2) if prev_p else 0.0
         candle = (price, price, price, price)
         history_60 = [float(x["price"]) for x in cached_hist[-60:]]
         return {

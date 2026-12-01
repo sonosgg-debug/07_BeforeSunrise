@@ -20,15 +20,6 @@ else
     PYTHON_BIN="python3"
 fi
 
-# When run via Cron, verify New York market close hour (16:xx EST/EDT)
-# This automatically handles Daylight Saving Time (05:05 KST during EDT, 06:05 KST during EST)
-if [ "$1" == "--cron" ]; then
-    NY_HOUR=$(TZ="America/New_York" date +"%-H")
-    if [ "$NY_HOUR" -ne 16 ]; then
-        echo "[$(date '+%Y-%m-%d %H:%M:%S')] Skipped: NY hour is $NY_HOUR (Not market close 16:xx)." >> execution.log
-        exit 0
-    fi
-fi
-
-# Run daily indicators script and log output
+# Runs year-round at 06:05 KST (Tue-Sat) so both US regular market close (05:00 EDT / 06:00 EST)
+# and KRX KOSPI200 Night Futures final close (06:00 KST year-round) are 100% finalized.
 $PYTHON_BIN daily_indicators.py >> execution.log 2>&1
