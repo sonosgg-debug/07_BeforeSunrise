@@ -119,11 +119,11 @@ def main():
             print("      공용 가상환경(venv_apps) 패키지 확인 완료.")
 
         # 5. Configure Crontab
-        #   - Morning Brief:       화~토 06:05 (서머타임 05:05) KST
+        #   - Morning Brief:       화~토 06:05 KST (연중 단일 실행: 미국장 마감 + KRX 야간선물 06:00 마감 반영)
         #   - Hyperliquid Morning: 월~금 07:05 KST (월=주말판, 화~금=평일판 자동 분기)
         #   - Hyperliquid Evening: 월~금 19:00 KST (오늘 15:30 -> 오늘 19:00)
         print("\n[5/5] Crontab 스케줄러 등록 중...")
-        cron_before_sunrise = f"5 5,6 * * 2-6 {REMOTE_DIR}/run_oracle.sh --cron"
+        cron_before_sunrise = f"5 6 * * 2-6 {REMOTE_DIR}/run_oracle.sh --cron"
         cron_hyperliquid_am = f"5 7 * * 1-5 {REMOTE_DIR}/run_hyperliquid_oracle.sh --cron"
         cron_hyperliquid_pm = f"0 19 * * 1-5 {REMOTE_DIR}/run_hyperliquid_oracle.sh --cron --mode evening"
         
