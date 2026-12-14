@@ -1,14 +1,15 @@
 # -*- coding: utf-8 -*-
 """
-Hyperliquid Semiconductor Pre-Market Report Generator (Hyperliquid_YYYY-MM-DD.png)
-- Runs Mon~Fri 07:05 KST (Before KRX 09:00 open)
-- Auto-switches between:
+Hyperliquid Semiconductor Pre-Market / Evening Report Generator
+- Morning Run: Mon~Fri 07:05 KST (Before KRX 09:00 open) -> Hyperliquid_YYYY-MM-DD.png
     * Weekday Edition (Tue~Fri): 전일 15:30 -> 오늘 07:00
     * Weekend Edition (Mon / post-holiday >=3d gap): 금 15:30 -> 토 06:00 -> 월 07:00
+- Evening Run: Mon~Fri 19:00 KST (1h before NXT after-market close) -> Hyperliquid_YYYY-MM-DD_1900.png
+    * Evening Edition (Mon~Fri): 오늘 15:30 -> 오늘 19:00 (KRX 당일 정규장 종가 기준)
 - Data sources:
     * Hyperliquid Info API (xyz:SMSN, xyz:SKHX)
     * yfinance KRW=X (USD/KRW FX, fallback to Naver Finance FX_USDKRW)
-    * yfinance 005930.KS & 000660.KS (KRX previous close)
+    * yfinance 005930.KS & 000660.KS (KRX regular close, fallback to KIS KRX 'J' API)
 """
 
 import os
@@ -69,26 +70,74 @@ def check_krx_market_open(target_date: date):
 # 2. Data Fetching Functions
 # ==============================================================================
 
-def get_krx_prev_closes(target_date: date):
+def _get_kis_krx_close_fallback(code: str):
+    """Optional KIS Open API ('J' KRX regular session) fallback for today's KRX close."""
+    import json
+    app_key = os.getenv('KIS_APP_KEY')
+    app_secret = os.getenv('KIS_APP_SECRET')
+    if not app_key or not app_secret:
+        return None
+    token = None
+    for cand in [
+        os.getenv("KIS_TOKEN_FILE"),
+        "/home/ubuntu/apps/kis_token.json",
+        os.path.join(os.path.dirname(BASE_DIR), "00 API Key", "kis_token.json"),
+    ]:
+        if cand and os.path.exists(cand):
+            try:
+                with open(cand, "r", encoding="utf-8") as f:
+                    token = json.load(f).get("access_token")
+                if token:
+                    break
+            except Exception:
+                continue
+    if not token:
+        return None
+    try:
+        headers = {
+            'content-type': 'application/json; charset=utf-8',
+            'authorization': f'Bearer {token}',
+            'appkey': app_key,
+            'appsecret': app_secret,
+            'tr_id': 'FHKST01010100'
+        }
+        r = requests.get(
+            'https://openapi.koreainvestment.com:9443/uapi/domestic-stock/v1/quotations/inquire-price',
+            headers=headers,
+            params={'FID_COND_MRKT_DIV_CODE': 'J', 'FID_INPUT_ISCD': code},
+            timeout=8
+        )
+        out = r.json().get('output', {})
+        prpr = out.get('stck_prpr')
+        if prpr and float(prpr) > 0:
+            return round(float(prpr))
+    except Exception as e:
+        print(f"[KRX] KIS fallback error for {code}: {e}")
+    return None
+
+
+def get_krx_closes(target_date: date, include_today: bool = False):
     """
-    Fetch most recent KRX closing prices strictly prior to target_date
+    Fetch most recent KRX regular session (15:30) closing prices
     for Samsung Electronics (005930.KS) and SK Hynix (000660.KS).
-    Returns: (prev_krx_date, samsung_close, hynix_close)
+    - include_today=False (morning): strictly prior to target_date (row_date < target_date)
+    - include_today=True  (evening): up to and including target_date (row_date <= target_date)
+    Returns: (krx_date, samsung_close, hynix_close)
     """
     results = {}
     dates = {}
-    for key, symbol in [('samsung', '005930.KS'), ('hynix', '000660.KS')]:
+    for key, symbol, kis_code in [('samsung', '005930.KS', '005930'), ('hynix', '000660.KS', '000660')]:
         for attempt in range(3):
             try:
                 hist = yf.Ticker(symbol).history(period='15d', interval='1d')
                 if hist is None or hist.empty:
                     time.sleep(1)
                     continue
-                # Filter rows strictly before target_date
                 valid_rows = []
                 for idx, row in hist.iterrows():
                     row_date = idx.date() if hasattr(idx, 'date') else pd.Timestamp(idx).date()
-                    if row_date < target_date and pd.notna(row['Close']):
+                    cond = (row_date <= target_date) if include_today else (row_date < target_date)
+                    if cond and pd.notna(row['Close']):
                         valid_rows.append((row_date, float(row['Close'])))
                 if valid_rows:
                     valid_rows.sort(key=lambda x: x[0])
@@ -98,11 +147,24 @@ def get_krx_prev_closes(target_date: date):
                 print(f"[KRX] Attempt {attempt+1} failed for {symbol}: {e}")
                 time.sleep(1)
 
-    if 'samsung' not in results or 'hynix' not in results:
-        raise RuntimeError(f"Failed to fetch KRX previous close prices (got: {results})")
+        # Evening mode: if yfinance daily bar for today hasn't posted yet, fallback to KIS KRX 'J'
+        if include_today and dates.get(key) != target_date:
+            kis_px = _get_kis_krx_close_fallback(kis_code)
+            if kis_px is not None:
+                print(f"[KRX] Using KIS 'J' KRX regular close for {key} ({target_date}): {kis_px:,}원")
+                dates[key] = target_date
+                results[key] = float(kis_px)
 
-    prev_krx_date = max(dates['samsung'], dates['hynix'])
-    return prev_krx_date, round(results['samsung']), round(results['hynix'])
+    if 'samsung' not in results or 'hynix' not in results:
+        raise RuntimeError(f"Failed to fetch KRX close prices (got: {results})")
+
+    krx_date = max(dates['samsung'], dates['hynix'])
+    return krx_date, round(results['samsung']), round(results['hynix'])
+
+
+def get_krx_prev_closes(target_date: date):
+    """Backward-compatible wrapper for morning previous KRX close lookup."""
+    return get_krx_closes(target_date, include_today=False)
 
 
 def get_hl_live_mark_price(coin: str):
@@ -333,7 +395,7 @@ def render_hyperliquid_image(payload: dict, output_path: str):
     change_headers = payload['change_headers']  # 1 item (weekday) or 2 items (weekend)
     footnote = payload.get('footnote', '')
 
-    if mode == 'weekday':
+    if mode in ('weekday', 'evening'):
         col_widths = [245, 118, 118, 118]
     else:
         col_widths = [245, 112, 112, 112, 118, 118]
@@ -494,16 +556,17 @@ def render_hyperliquid_image(payload: dict, output_path: str):
     draw.rectangle([(0, y_foot_start), (total_w - 1, total_h - 1)], fill='#F8F9FA')
     draw.line([(0, y_foot_start), (total_w - 1, y_foot_start)], fill='#D9D9D9', width=1)
 
+    krx_ref_kind = "당일" if mode == 'evening' else "전일"
     if footnote:
         # 2-line clean footer: footnote on top left, meta & updated on bottom
         draw.text((10, y_foot_start + 4), footnote, fill='#555555', font=font_footer)
-        meta_left = f"* KRX 전일 종가 기준일: {payload['prev_krx_date_str']}  |  단위: USDC($), KRW(원)"
+        meta_left = f"* KRX {krx_ref_kind} 종가 기준일: {payload['prev_krx_date_str']}  |  단위: USDC($), KRW(원)"
         draw.text((10, y_foot_start + 19), meta_left, fill='#666666', font=font_footer)
         upd_txt = f"updated : {update_str}"
         bbox = draw.textbbox((0, 0), upd_txt, font=font_footer)
         draw.text((total_w - 10 - (bbox[2] - bbox[0]), y_foot_start + 19), upd_txt, fill='#555555', font=font_footer)
     else:
-        meta_left = f"* KRX 전일 종가 기준일: {payload['prev_krx_date_str']}  |  단위: USDC($), KRW(원)"
+        meta_left = f"* KRX {krx_ref_kind} 종가 기준일: {payload['prev_krx_date_str']}  |  단위: USDC($), KRW(원)"
         draw_text_left(draw, meta_left, 0, y_foot_start, total_h, font_footer, fill='#666666', pad=10)
         draw_text_right(draw, f"updated : {update_str}", total_w, y_foot_start, total_h, font_footer, fill='#555555', pad=10)
 
@@ -571,8 +634,8 @@ def build_stock_block(usdc_label, krw_label, krx_label, usdc_prices, fx_rates, k
     krw_prices = [round(p * fx) for p, fx in zip(usdc_prices, fx_rates)]
     disparities = [round(((a - krx_close) / krx_close) * 100.0, 2) for a in krw_prices]
 
-    if mode == 'weekday':
-        # 2 points: [0] 전일 15:30 -> [1] 오늘 07:00
+    if mode in ('weekday', 'evening'):
+        # 2 points: [0] 15:30 -> [1] 07:00 (morning) or 19:00 (evening)
         usdc_chg = [round(((usdc_prices[1] - usdc_prices[0]) / usdc_prices[0]) * 100.0, 2)]
         krw_chg = [round(((krw_prices[1] - krw_prices[0]) / krw_prices[0]) * 100.0, 2)]
         disp_chg = [round(disparities[1] - disparities[0], 2)]
@@ -626,47 +689,60 @@ def main():
     else:
         print(f"[Notice] --force 옵션 감지 -> 강제 실행 ({date_str})")
 
-    # 2. Fetch KRX previous close & determine exact previous trading date
-    prev_krx_date, sam_krx, skh_krx = get_krx_prev_closes(target_date)
-    prev_krx_date_str = prev_krx_date.strftime("%Y-%m-%d")
-    gap_days = (target_date - prev_krx_date).days
-    print(f"[KRX] Prev trading date: {prev_krx_date_str} (gap={gap_days}d) | 삼성전자={sam_krx:,}원, SK하이닉스={skh_krx:,}원")
+    # 2. Pre-determine if evening mode is requested (or auto-detected after 16:00 KST on today)
+    explicit_mode = args['mode'] if args['mode'] in ('weekday', 'weekend', 'evening') else None
+    is_evening = (explicit_mode == 'evening') or (explicit_mode is None and args['date'] is None and now_kst.hour >= 16)
 
-    # 3. Determine Weekday vs Weekend Mode
-    if args['mode'] in ('weekday', 'weekend'):
-        mode = args['mode']
+    # 3. Fetch KRX regular close (today's 15:30 close for evening; previous trading day close for morning)
+    ref_krx_date, sam_krx, skh_krx = get_krx_closes(target_date, include_today=is_evening)
+    prev_krx_date_str = ref_krx_date.strftime("%Y-%m-%d")
+    gap_days = (target_date - ref_krx_date).days
+    ref_label = "Today" if is_evening else "Prev"
+    print(f"[KRX] {ref_label} trading date: {prev_krx_date_str} (gap={gap_days}d) | 삼성전자={sam_krx:,}원, SK하이닉스={skh_krx:,}원")
+
+    # 4. Finalize Mode: evening / weekday / weekend
+    if is_evening:
+        mode = 'evening'
+    elif explicit_mode in ('weekday', 'weekend'):
+        mode = explicit_mode
     else:
         mode = 'weekend' if (target_date.weekday() == 0 or gap_days >= 3) else 'weekday'
     print(f"[Mode] Selected edition: {mode.upper()} for {date_str}")
 
-    # 4. Build target timestamps & headers
-    if mode == 'weekday':
-        dt_a = datetime(prev_krx_date.year, prev_krx_date.month, prev_krx_date.day, 15, 30, tzinfo=KST)
+    # 5. Build target timestamps & headers
+    if mode == 'evening':
+        dt_a = datetime(target_date.year, target_date.month, target_date.day, 15, 30, tzinfo=KST)
+        dt_b = datetime(target_date.year, target_date.month, target_date.day, 19, 0, tzinfo=KST)
+        time_points = [dt_a, dt_b]
+        time_headers = ['오늘 15:30', '오늘 19:00']
+        change_headers = ['등락률(%)']
+    elif mode == 'weekday':
+        dt_a = datetime(ref_krx_date.year, ref_krx_date.month, ref_krx_date.day, 15, 30, tzinfo=KST)
         dt_b = datetime(target_date.year, target_date.month, target_date.day, 7, 0, tzinfo=KST)
         time_points = [dt_a, dt_b]
         time_headers = ['전일 15:30', '오늘 07:00']
         change_headers = ['등락률(%)']
     else:
         # Weekend edition: prev KRX close 15:30 (normally Fri) -> Sat 06:00 -> target_date 07:00 (normally Mon)
-        dt_a = datetime(prev_krx_date.year, prev_krx_date.month, prev_krx_date.day, 15, 30, tzinfo=KST)
-        # Find Saturday between prev_krx_date and target_date (default: prev_krx_date + 1 day if Friday)
-        days_until_sat = (5 - prev_krx_date.weekday()) % 7
+        dt_a = datetime(ref_krx_date.year, ref_krx_date.month, ref_krx_date.day, 15, 30, tzinfo=KST)
+        # Find Saturday between ref_krx_date and target_date (default: ref_krx_date + 1 day if Friday)
+        days_until_sat = (5 - ref_krx_date.weekday()) % 7
         if days_until_sat == 0:
             days_until_sat = 1
-        sat_date = prev_krx_date + timedelta(days=days_until_sat)
+        sat_date = ref_krx_date + timedelta(days=days_until_sat)
         if sat_date >= target_date:
             sat_date = target_date - timedelta(days=1)
         dt_b = datetime(sat_date.year, sat_date.month, sat_date.day, 6, 0, tzinfo=KST)
         dt_c = datetime(target_date.year, target_date.month, target_date.day, 7, 0, tzinfo=KST)
         time_points = [dt_a, dt_b, dt_c]
 
-        wd_a = WEEKDAY_KR[prev_krx_date.weekday()]
+        wd_a = WEEKDAY_KR[ref_krx_date.weekday()]
         wd_b = WEEKDAY_KR[sat_date.weekday()]
         wd_c = WEEKDAY_KR[target_date.weekday()]
         time_headers = [f"{wd_a} 15:30", f"{wd_b} 06:00", f"{wd_c} 07:00"]
         change_headers = [f"등락률 ({wd_b}→{wd_c})", f"등락률 ({wd_a}→{wd_c})"]
 
-    # 5. Fetch Hyperliquid prices & FX rates for all time points
+    # 6. Fetch Hyperliquid prices & FX rates for all time points
     df_5m, df_1h = load_fx_series()
 
     smsn_prices = [get_hl_price_at('xyz:SMSN', dt) for dt in time_points]
@@ -683,7 +759,7 @@ def main():
             fx_last_actual = actual_dt
 
     # FX changes
-    if mode == 'weekday':
+    if mode in ('weekday', 'evening'):
         fx_chg = [round(((fx_rates[1] - fx_rates[0]) / fx_rates[0]) * 100.0, 2)]
     else:
         fx_chg = [
@@ -693,12 +769,12 @@ def main():
 
     # Footnote for weekend Monday FX feed timing transparency
     footnote = ""
-    if fx_stale_last and fx_last_actual is not None:
+    if fx_stale_last and fx_last_actual is not None and mode != 'evening':
         wd_c = WEEKDAY_KR[target_date.weekday()]
         actual_wd = WEEKDAY_KR[fx_last_actual.weekday()]
         footnote = f"* {wd_c} 07:00 환율은 외환 피드 개시 전으로 {actual_wd}요일 마감가({fx_last_actual.strftime('%m/%d %H:%M')}) 기준"
 
-    # 6. Build structured blocks
+    # 7. Build structured blocks
     samsung_block = build_stock_block(
         'SAMSUNG-USDC (SMSN)',
         'SAMSUNG-USDC (KRW 환산) (A)',
@@ -725,8 +801,9 @@ def main():
         'footnote': footnote,
     }
 
-    # 7. Render PNG
-    img_filename = os.path.join(OUTPUT_DIR, f"Hyperliquid_{date_str}.png")
+    # 8. Render PNG (evening uses _1900 suffix so morning PNG is preserved)
+    suffix = "_1900" if mode == 'evening' else ""
+    img_filename = os.path.join(OUTPUT_DIR, f"Hyperliquid_{date_str}{suffix}.png")
     render_hyperliquid_image(payload, img_filename)
 
     # 8. Send Telegram Notification

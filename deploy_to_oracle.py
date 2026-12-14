@@ -119,11 +119,13 @@ def main():
             print("      공용 가상환경(venv_apps) 패키지 확인 완료.")
 
         # 5. Configure Crontab
-        #   - BeforeSunrise: 화~토 06:05 (서머타임 05:05) KST
-        #   - Hyperliquid:   월~금 07:05 KST (월=주말판, 화~금=평일판 자동 분기)
+        #   - Morning Brief:       화~토 06:05 (서머타임 05:05) KST
+        #   - Hyperliquid Morning: 월~금 07:05 KST (월=주말판, 화~금=평일판 자동 분기)
+        #   - Hyperliquid Evening: 월~금 19:00 KST (오늘 15:30 -> 오늘 19:00)
         print("\n[5/5] Crontab 스케줄러 등록 중...")
         cron_before_sunrise = f"5 5,6 * * 2-6 {REMOTE_DIR}/run_oracle.sh --cron"
-        cron_hyperliquid = f"5 7 * * 1-5 {REMOTE_DIR}/run_hyperliquid_oracle.sh --cron"
+        cron_hyperliquid_am = f"5 7 * * 1-5 {REMOTE_DIR}/run_hyperliquid_oracle.sh --cron"
+        cron_hyperliquid_pm = f"0 19 * * 1-5 {REMOTE_DIR}/run_hyperliquid_oracle.sh --cron --mode evening"
         
         # Read existing crontab
         res_cron_read = run_ssh("crontab -l 2>/dev/null || true")
@@ -139,14 +141,16 @@ def main():
             new_cron_lines.append(line)
 
         new_cron_lines.append(cron_before_sunrise)
-        new_cron_lines.append(cron_hyperliquid)
+        new_cron_lines.append(cron_hyperliquid_am)
+        new_cron_lines.append(cron_hyperliquid_pm)
         crontab_content = "\n".join(new_cron_lines) + "\n"
         crontab_update_cmd = f"cat << 'EOF' | crontab -\n{crontab_content}EOF"
         res_cron_write = run_ssh(crontab_update_cmd)
         if res_cron_write.returncode == 0:
             print(f"      Crontab 등록 완료!")
-            print(f"        - BeforeSunrise: {cron_before_sunrise}")
-            print(f"        - Hyperliquid  : {cron_hyperliquid}")
+            print(f"        - Morning Brief      : {cron_before_sunrise}")
+            print(f"        - Hyperliquid (07:05): {cron_hyperliquid_am}")
+            print(f"        - Hyperliquid (19:00): {cron_hyperliquid_pm}")
         else:
             print(f"[FAIL] Crontab 등록 오류: {res_cron_write.stderr}")
 
