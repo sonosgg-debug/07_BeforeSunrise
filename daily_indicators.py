@@ -1113,15 +1113,53 @@ def main():
                 t = yf.Ticker(ticker)
                 hist = get_ticker_history(t, '6mo')
                 if len(hist) >= 2:
-                    histories[name] = hist['Close'].tolist()[-60:]
-                    current_price = hist['Close'].iloc[-1]
-                    prev_price = hist['Close'].iloc[-2]
+                    hist_closes = hist['Close'].tolist()[-60:]
+                    current_price = float(hist['Close'].iloc[-1])
+                    prev_price = float(hist['Close'].iloc[-2])
+
+                    # Corporate action guard (Ex-Dividend / Capital Gains / Stock Split) for Equity & ETF
+                    # Yahoo's history() often lags in reflecting ex-date distributions right after close,
+                    # whereas t.info['regularMarketPreviousClose'] already reflects the exchange-adjusted base price.
+                    is_equity_or_etf_sym = (
+                        not ticker.startswith('^')
+                        and '=' not in ticker
+                        and '-USD' not in ticker
+                        and '.' not in ticker
+                    )
+                    if is_equity_or_etf_sym:
+                        try:
+                            info = t.info or {}
+                            qtype = info.get('quoteType', '')
+                            info_prev = info.get('regularMarketPreviousClose')
+                            info_cur = info.get('regularMarketPrice')
+                            if (
+                                qtype in ('EQUITY', 'ETF')
+                                and info_prev and info_cur
+                                and float(info_prev) > 0 and float(info_cur) > 0
+                            ):
+                                info_prev = float(info_prev)
+                                info_cur = float(info_cur)
+                                same_session = abs(current_price - info_cur) / info_cur < 0.015
+                                has_ca_gap = abs(prev_price - info_prev) / prev_price > 0.005
+                                if same_session and has_ca_gap:
+                                    adj_ratio = info_prev / prev_price
+                                    print(
+                                        f"[Corporate Action Guard] {ticker}: "
+                                        f"hist prev={prev_price:.4f} -> info prev={info_prev:.4f} "
+                                        f"(ratio={adj_ratio:.6f})"
+                                    )
+                                    hist_closes = [v * adj_ratio for v in hist_closes[:-1]] + [hist_closes[-1]]
+                                    prev_price = info_prev
+                        except Exception as ca_err:
+                            print(f"[Corporate Action Guard] {ticker} info check skipped: {ca_err}")
+
+                    histories[name] = hist_closes
                     change_amt = current_price - prev_price
                     change = (change_amt / prev_price) * 100 if prev_price else 0
 
-                    open_p = hist['Open'].iloc[-1]
-                    high_p = hist['High'].iloc[-1]
-                    low_p = hist['Low'].iloc[-1]
+                    open_p = float(hist['Open'].iloc[-1])
+                    high_p = float(hist['High'].iloc[-1])
+                    low_p = float(hist['Low'].iloc[-1])
                     candle_data[name] = (open_p, high_p, low_p, current_price)
                     data.append({'주요 지표': name, '현재가': round(current_price, 2), '일봉': '', '등락': round(change_amt, 2), '등락률(%)': round(change, 2)})
                 else:
