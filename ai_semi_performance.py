@@ -31,10 +31,11 @@ os.makedirs(FONTS_DIR, exist_ok=True)
 
 KST = timezone(timedelta(hours=9))
 
-# 23 AI & Semiconductor Universe (Display Label, yfinance Ticker)
+# 24 AI & Semiconductor Universe (Display Label, yfinance Ticker)
 AI_SEMI_UNIVERSE = [
     ("ANT", "ANT"),
     ("NVDA", "NVDA"),
+    ("META", "META"),
     ("MU", "MU"),
     ("SNDK", "SNDK"),
     ("INTC", "INTC"),

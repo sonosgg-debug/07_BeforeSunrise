@@ -683,7 +683,7 @@ with tab_ai:
     if ai_path and os.path.exists(ai_path):
         render_image_card(
             ai_path,
-            caption=f"[{disp_date}] AI & Semi Performance (23개 AI·반도체 종목)",
+            caption=f"[{disp_date}] AI & Semi Performance (24개 AI·반도체 종목)",
             download_name=f"AI_Semi_Performance_{disp_date}.png",
             key_suffix=f"ai_{disp_date}"
         )
@@ -906,8 +906,8 @@ with tab_guide:
         st.markdown(
             """
             #### 2. 📊 AI & Semi Performance (화~토 06:05)
-            AI·반도체 핵심 **23개 종목**(개별주 12 · ADR 1 · ETF 10)의 **일간(1D) 및 주간(1W, 5거래일) 수익률**을 FINVIZ 스타일 좌·우 2단 차트로 비교합니다.
-            - **개별주 (12)**: `ANT`, `NVDA`, `MU`, `SNDK`, `INTC`, `AMD`, `CRWD`, `PLTR`, `ORCL`, `AVGO`, `NBIS`, `CRWV`
+            AI·반도체 핵심 **24개 종목**(개별주 13 · ADR 1 · ETF 10)의 **일간(1D) 및 주간(1W, 5거래일) 수익률**을 FINVIZ 스타일 좌·우 2단 차트로 비교합니다.
+            - **개별주 (13)**: `ANT`, `NVDA`, `META`, `MU`, `SNDK`, `INTC`, `AMD`, `CRWD`, `PLTR`, `ORCL`, `AVGO`, `NBIS`, `CRWV`
             - **ADR (1)**: `SKHY (ADR)`
             - **ETF (10)**: `SOXX`, `SMH`, `DRAM`, `CCML`, `AIQ`, `BAI`, `CHAT`, `ARTY`, `ROBT`, `BOTZ`
             - 배당락·분배락·액면분할 왜곡 자동 보정(Corporate Action Guard) 적용
