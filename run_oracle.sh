@@ -23,3 +23,4 @@ fi
 # Runs year-round at 06:05 KST (Tue-Sat) so both US regular market close (05:00 EDT / 06:00 EST)
 # and KRX KOSPI200 Night Futures final close (06:00 KST year-round) are 100% finalized.
 $PYTHON_BIN daily_indicators.py >> execution.log 2>&1
+$PYTHON_BIN ai_semi_performance.py >> execution.log 2>&1
